@@ -11,92 +11,114 @@
 [![Zero-Deps](https://img.shields.io/badge/Dependencies-Zero_(stdlib_only)-success.svg)](#security--operational-guarantees)
 
 > [!NOTE]
-> **Developer Tooling & Safe Harbor Scope:** `kit` is a 100% local, zero-dependency Go standard-library utility module with zero cloud backends, zero network telemetry, and zero external transitive dependencies.
+> **Developer Tooling & Safe Harbor Scope:** `kit` is a 100% local, zero-dependency Go standard-library utility module with zero cloud backends, zero network telemetry, and zero external transitive dependencies in its root module.
 
 ---
 
 ## Overview & Architecture
 
-`github.com/bonjoski/kit` consolidates security-critical Go plumbing into small, composable, stdlib-only packages so every CLI and local daemon shares identical fail-closed guarantees without copy-paste drift.
+`github.com/bonjoski/kit` consolidates security-critical Go plumbing into **16 stdlib-only root packages** plus an optional isolated sub-module (`github.com/bonjoski/kit/uds`, isolating `golang.org/x/sys` only) so every CLI and local daemon shares identical fail-closed guarantees without copy-paste drift.
 
 ```mermaid
 flowchart BT
     App["Your Go CLI / Local Daemon"]
-    App --> UX["ux & buildinfo<br/>(FixForwardError, CLI I/O, Resolve)"]
-    App --> EPVP["epvp<br/>(Fail-Closed Policy Validator)"]
-    App --> Obs["logging & redact<br/>(Secret[T], ScrubString, Stdio MCP slog)"]
-    App --> FS["fsconfine<br/>(os.OpenRoot Atomic & Bounded IO)"]
-    App --> Proc["proc<br/>(exec.CommandContext, Env Allowlist, Caps)"]
-    Test["go test -race"] --> TK["testkit<br/>(Symlink, Oversized, Slowloris, Concurrency)"]
+    App --> Core["Control & Network:<br/>epvp, proc, safehttp, resilience"]
+    App --> Sec["Identity & PQC:<br/>identity, redact, pqc"]
+    App --> SC["Supply Chain:<br/>dsse, integrity"]
+    App --> Ops["Forensics, FS & MCP:<br/>logging, auditlog, mcpstdio, fsconfine"]
+    App --> Gov["CLI & Testing:<br/>ux, buildinfo, testkit"]
+    App -.-> UDS["Optional Sub-Module:<br/>kit/uds (golang.org/x/sys)"]
 ```
 
 ## Install
 
 ```bash
 go get github.com/bonjoski/kit@latest
+
+# Optional isolated Unix Domain Socket + flock sub-module:
+go get github.com/bonjoski/kit/uds@latest
 ```
 
-`kit` is a library-only Go module (`CGO_ENABLED=0`, Go `1.27.5+`) with zero `require` directives in `go.mod`.
+Root `github.com/bonjoski/kit` (`CGO_ENABLED=0`, Go `1.27.5+`) has zero `require` directives in `go.mod`.
 
 ## 💡 Core Use Cases & Recipes
 
 See the full end-to-end walkthrough in [`docs/use-cases/01-hardened-go-service-baseline.md`](docs/use-cases/01-hardened-go-service-baseline.md).
 
-### 1. Automatic Secret Redaction (`redact` + `logging`)
+### 1. SSRF-Hardened HTTP Client & 5-Timeout Server (`safehttp` + `resilience`)
+```go
+client, err := safehttp.NewClient(safehttp.WithTimeout(10 * time.Second))
+lbClient := safehttp.NewLoopbackClient(5 * time.Second)
+
+breaker, _ := resilience.NewBreaker(resilience.BreakerConfig{FailureThreshold: 5})
+err = resilience.Retry(ctx, resilience.RetryConfig{MaxAttempts: 3}, isTransient, func(ctx context.Context) error {
+    return breaker.Do(ctx, func(ctx context.Context) error {
+        req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+        if err != nil {
+            return err
+        }
+        resp, err := client.Do(req)
+        if err != nil {
+            return err
+        }
+        defer safehttp.DrainAndClose(resp.Body, 4096)
+        _, err = safehttp.ReadBounded(resp.Body, 1<<20)
+        return err
+    })
+})
+```
+
+### 2. Automatic Secret Redaction (`redact` + `logging`)
 ```go
 token := redact.NewSecret("sk-proj-example-secret-token-value-123456")
 logger := logging.NewStdioMCPLogger(slog.LevelInfo) // JSON strictly on os.Stderr
 logger.Info("client initialized", "token", token)   // logs {"token":"[REDACTED]"}
 ```
 
-### 2. Symlink-Safe Atomic File Write & Bounded Read (`fsconfine`)
+### 3. Symlink-Safe Atomic File Write & Hash-Chained Audit Log (`fsconfine` + `auditlog`)
 ```go
 if err := fsconfine.WriteAtomic(stateDir, "config.json", payload, 0o600); err != nil {
     return err
 }
-data, err := fsconfine.ReadRegularBounded(stateDir, "config.json", 64<<10)
+logWriter, err := auditlog.Open(filepath.Join(stateDir, "audit.jsonl"), auditlog.Options{})
+if err == nil {
+    defer logWriter.Close()
+    _, _ = logWriter.Append(ctx, auditlog.Record{
+        EventType: "config", Actor: "cli", Action: "write", Outcome: "allow",
+    })
+}
 ```
 
-### 3. Allowlisted, Bounded Subprocess Execution (`proc`)
+### 4. CNSA 2.0 Post-Quantum DSSE Attestations & 3-Layer Provenance (`pqc` + `dsse` + `integrity`)
 ```go
-res, err := proc.Run(ctx, "git", []string{"status", "--short"}, proc.Options{
-    Timeout:        5 * time.Second,
-    Setpgid:        true,
-    MaxStdoutBytes: 1 << 20,
+priv, _ := pqc.GenerateMLDSA87()
+vk, _ := pqc.VerifyingKeyFromMLDSA87(priv.PublicKey())
+env, _ := dsse.SignStatementMLDSA87(stmt, priv, "")
+_ = dsse.WriteReceiptAtomic(receiptDir, "build.intoto.jsonl", env, 0o600)
+res, err := integrity.VerifyBinaryProvenance(integrity.BinaryProvenanceConfig{
+    BinaryPath:         binPath,
+    RequireAttestation: true,
+    ReceiptPath:        filepath.Join(receiptDir, "build.intoto.jsonl"),
+    TrustedKeys:        []pqc.VerifyingKey{vk},
+    StrictCNSA2:        true,
 })
 ```
 
-### 4. Fail-Closed Policy Envelope Validation (`epvp`)
+### 5. Hardened Local UDS Server & Bounded MCP Stdio (`uds` + `mcpstdio`)
 ```go
-validator, err := epvp.NewValidator("myapp", embeddedManifestJSON)
-if err != nil {
-    return err
-}
-set, err := validator.LoadEnvInto(&cfg)
-```
-
-### 5. Calm, Injection-Safe CLI Errors (`ux`)
-```go
-ferr := &ux.FixForwardError{
-    Tool:           "myapp",
-    Code:           "MYAPP_BAD_CONFIG",
-    Summary:        "configuration failed validation",
-    RemediationCmd: "myapp init",
-    WhyOneLiner:    "Explicit config prevents silent drift.",
-    ExitCode:       2,
-}
-_ = ferr.Render(streams.Stderr, asJSON, showWhy)
+ln, err := uds.Listen(ctx, filepath.Join(runDir, "daemon.sock"))
+srv, err := uds.NewServer(uds.ServerConfig{MaxConns: 32, FrameTimeout: 5 * time.Second, Handler: handleConn})
 ```
 
 ## Security & Operational Guarantees
 
 | Guarantee | Mechanism |
 | :--- | :--- |
-| **Zero Supply-Chain Bloat** | Root `go.mod` has zero external `require` entries; CI fails if any is added. |
+| **Zero Supply-Chain Bloat** | Root `go.mod` has zero external `require` entries; `uds/go.mod` isolates `golang.org/x/sys` only; CI fails if any other dep is added. |
 | **Zero Runtime Hop Tax** | Compiled in-process Go library (`0.00ms` IPC overhead). |
 | **Concurrency Safety ($N=8+$)** | Zero mutable package globals, zero `init()` side effects; verified with `go test -race -count=1 ./...`. |
-| **Fail-Closed Defaults** | `os.OpenRoot` symlink rejection, `io.LimitReader(r, max+1)`, `DisallowUnknownFields()`, recursive duplicate JSON key rejection, `cmd.Cancel` + `cmd.WaitDelay`, allowlisted `cmd.Env`. |
-| **Clean Error Output** | Never echoes raw env values; strips ANSI/OSC/DCS/C1/Unicode bidi control sequences from CLI output. |
+| **Fail-Closed Defaults** | `os.OpenRoot` symlink rejection, `io.LimitReader(r, max+1)`, SSRF IP pinning + `Dialer.Control`, TLS 1.3 CNSA 2.0 curves (zero P-256), ML-DSA-87 + SHA-512 verification, `0600`/`0700` UDS with `LOCAL_PEERCRED`/`SO_PEERCRED`. |
+| **Clean Error Output** | Never echoes raw env values or secrets; strips ANSI/OSC/DCS/C1/Unicode bidi control sequences from CLI output. |
 
 ## License
 
