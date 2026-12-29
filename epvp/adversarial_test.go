@@ -318,3 +318,80 @@ func TestAdversarialConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAdversarialRejectsZeroWidthAndBOM(t *testing.T) {
+	t.Parallel()
+	manifest := []byte(`{
+		"tool": "zw",
+		"schema": {
+			"additionalProperties": false,
+			"properties": {
+				"name": {"type": "string"},
+				"labels": {"type": "object", "additionalProperties": {"type": "string"}}
+			}
+		}
+	}`)
+	v, err := NewValidator("zw", manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"zwsp-in-string", "{\"name\":\"ok\\u200bval\"}"},
+		{"bom-in-string", "{\"name\":\"\\ufeffok\"}"},
+		{"wj-in-string", "{\"name\":\"ok\\u2060val\"}"},
+		{"shy-in-string", "{\"name\":\"ok\\u00adval\"}"},
+		{"zwnj-in-string", "{\"name\":\"ok\\u200cval\"}"},
+		{"zwj-in-string", "{\"name\":\"ok\\u200dval\"}"},
+		{"zwsp-in-map-key", "{\"labels\":{\"a\\u200bb\":\"v\"}}"},
+		{"bom-in-map-key", "{\"labels\":{\"\\ufeffa\":\"v\"}}"},
+		{"wj-in-map-key", "{\"labels\":{\"a\\u2060b\":\"v\"}}"},
+	}
+	for _, tc := range cases {
+		if _, err := v.LoadEnvValueInto(tc.raw, true, nil); err == nil {
+			t.Errorf("%s: expected rejection for invisible control char", tc.name)
+		}
+	}
+}
+
+func TestAdversarialUnknownFieldAlwaysRedacted(t *testing.T) {
+	t.Parallel()
+	v, err := NewValidator("demo-app", testManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs, _ := v.ValidatePolicyBlock([]byte(`{"extra": true, "mode": "strict", "max_workers": 2}`))
+	if len(errs) != 1 {
+		t.Fatalf("expected 1 validation error, got %d: %+v", len(errs), errs)
+	}
+	if errs[0].Code != "UNKNOWN_FIELD" {
+		t.Fatalf("expected UNKNOWN_FIELD code, got %q", errs[0].Code)
+	}
+	if errs[0].Field != "<unknown>" {
+		t.Fatalf("expected unconditionally redacted field '<unknown>', got %q", errs[0].Field)
+	}
+	if strings.Contains(errs[0].Message, "extra") {
+		t.Fatalf("expected unknown key omitted from message, got %q", errs[0].Message)
+	}
+}
+
+func TestAdversarialMapEntryKeyAlwaysRedacted(t *testing.T) {
+	t.Parallel()
+	v, err := NewValidator("demo-app", testManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secretKey = "glpat-1234567890"
+	_, err = v.LoadEnvValueInto(`{"mode":"strict","max_workers":2,"tiers":{"`+secretKey+`":"invalid"}}`, true, nil)
+	if err == nil {
+		t.Fatal("expected invalid enum error")
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("expected map-entry key redacted, got %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "tiers.<entry>") {
+		t.Fatalf("expected redacted placeholder 'tiers.<entry>', got %q", err.Error())
+	}
+}

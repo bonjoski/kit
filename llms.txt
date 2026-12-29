@@ -2,10 +2,10 @@
 
 > Zero-dependency, pure-Go (`CGO_ENABLED=0`, `go 1.27.5`), Apache-2.0 library of security-hardened stdlib primitives for local Go CLIs and daemons, plus optional isolated sub-module `github.com/bonjoski/kit/uds`.
 
-## Root Packages (`v0.1.1`, Zero External Dependencies)
+## Root Packages (`v0.1.2`, Zero External Dependencies)
 - `github.com/bonjoski/kit/buildinfo`: Single-source version constants, `runtime/debug` VCS `Resolve`, and `CheckVersionFile` test helper.
-- `github.com/bonjoski/kit/ux`: `FixForwardError` structured CLI errors with ANSI/bidi stripping, `ValidateRemediationToken`, `IOStreams`, and `ExitCodeFromError`.
-- `github.com/bonjoski/kit/epvp`: Schema-driven, fail-closed `BONJOSKI_POLICY_<TOOL>` JSON validator (`64 KiB` cap, typed array/object schemas, duplicate-key rejection, depth/error limits, redacted errors).
+- `github.com/bonjoski/kit/ux`: `FixForwardError` structured CLI errors with ANSI/bidi/`Cf` stripping, opt-in `SupportsExplain` with token-validated `explain` hints, `ValidateRemediationToken`, `IOStreams`, and `ExitCodeFromError`.
+- `github.com/bonjoski/kit/epvp`: Schema-driven, fail-closed `BONJOSKI_POLICY_<TOOL>` JSON validator (`64 KiB` cap, typed array/object schemas, duplicate-key rejection, Unicode `Cf` rejection, depth/error limits, unconditionally redacted `<unknown>`/`<entry>` keys).
 - `github.com/bonjoski/kit/redact`: Generic `Secret[T]` redaction wrapper, `ZeroBytes`, `ShannonEntropy`, `DefaultPatterns`, `ScrubString`, `HasSecret`, and nonce-bound bounded `TokenMap`.
 - `github.com/bonjoski/kit/logging`: `log/slog` builder with default `RedactingHandler`, `NewStdioMCPLogger` (`os.Stderr` only), and correlation ID context helpers.
 - `github.com/bonjoski/kit/fsconfine`: `os.OpenRoot` symlink-safe directory descent, `WriteAtomic`, `ReadRegularBounded`/`ReadRegularBoundedWithCheck`/`ReadConfinedRegularFileWithCheck` (`os.SameFile` + dual `Lstat`/`Stat` checks), `EnsureConfinedDir0700`, `OpenConfinedAppendFile`, and `CheckPermStrict`.

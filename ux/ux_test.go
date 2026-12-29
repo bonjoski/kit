@@ -29,11 +29,57 @@ func TestFixForwardErrorRenderTextAndWhy(t *testing.T) {
 	if !strings.Contains(out, "⚠ cli: config missing") {
 		t.Fatalf("expected default tool 'cli', got %q", out)
 	}
-	if !strings.Contains(out, "Fix:  demo init") || !strings.Contains(out, "cli explain demo_config_err") {
+	if !strings.Contains(out, "Fix:  demo init") || !strings.Contains(out, "re-run with --why for details") {
 		t.Fatalf("unexpected render output: %q", out)
+	}
+	if strings.Contains(out, "explain") {
+		t.Fatalf("did not expect explain hint when SupportsExplain is false: %q", out)
 	}
 	if strings.Contains(out, "Deep Dive") {
 		t.Fatalf("did not expect Deep Dive without showWhy: %q", out)
+	}
+
+	ferrNoWhy := *ferr
+	ferrNoWhy.WhyOneLiner = ""
+	buf.Reset()
+	if err := ferrNoWhy.Render(&buf, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "Re-run with --why for details.") || strings.Contains(buf.String(), "explain") {
+		t.Fatalf("unexpected no-why render output without SupportsExplain: %q", buf.String())
+	}
+
+	ferrExplain := *ferr
+	ferrExplain.SupportsExplain = true
+	buf.Reset()
+	if err := ferrExplain.Render(&buf, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "cli explain demo_config_err") {
+		t.Fatalf("expected explain hint when SupportsExplain is true, got %q", buf.String())
+	}
+
+	ferrExplainNoWhy := ferrExplain
+	ferrExplainNoWhy.WhyOneLiner = ""
+	buf.Reset()
+	if err := ferrExplainNoWhy.Render(&buf, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "Run `cli explain demo_config_err` (or re-run with --why) for details.") {
+		t.Fatalf("expected explain line when SupportsExplain is true without WhyOneLiner, got %q", buf.String())
+	}
+
+	ferrUnsafeCode := ferrExplain
+	ferrUnsafeCode.Code = "bad;id"
+	buf.Reset()
+	if err := ferrUnsafeCode.Render(&buf, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "explain") || strings.Contains(buf.String(), "bad;id") {
+		t.Fatalf("expected unsafe code arg to suppress explain hint, got %q", buf.String())
+	}
+	if got := SanitizeTerminalText("a\u200bb\ufeffc\u2060d\u00ade"); got != "abcde" {
+		t.Fatalf("expected Cf format chars stripped, got %q", got)
 	}
 
 	buf.Reset()
@@ -48,13 +94,14 @@ func TestFixForwardErrorRenderTextAndWhy(t *testing.T) {
 func TestFixForwardErrorRenderJSON(t *testing.T) {
 	t.Parallel()
 	ferr := &FixForwardError{
-		Tool:           "app",
-		Code:           "APP_ERR",
-		Summary:        "bad <tag>\nline2",
-		RemediationCmd: "app fix",
-		WhyOneLiner:    "Keep it safe",
-		References:     []string{"https://example.com/a?x=1&y=2"},
-		ExitCode:       2,
+		Tool:            "app",
+		Code:            "APP_ERR",
+		Summary:         "bad <tag>\nline2",
+		RemediationCmd:  "app fix",
+		WhyOneLiner:     "Keep it safe",
+		References:      []string{"https://example.com/a?x=1&y=2"},
+		ExitCode:        2,
+		SupportsExplain: true,
 	}
 	var buf bytes.Buffer
 	if err := ferr.Render(&buf, true, false); err != nil {
@@ -62,6 +109,9 @@ func TestFixForwardErrorRenderJSON(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), `\u003c`) {
 		t.Fatalf("expected SetEscapeHTML(false), got %s", buf.String())
+	}
+	if strings.Contains(strings.ToLower(buf.String()), "supportsexplain") || strings.Contains(strings.ToLower(buf.String()), "supports_explain") {
+		t.Fatalf("expected SupportsExplain omitted from JSON output, got %s", buf.String())
 	}
 	var decoded FixForwardError
 	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {

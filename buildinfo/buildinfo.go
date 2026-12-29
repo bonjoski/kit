@@ -13,7 +13,7 @@ import (
 const maxVersionFileBytes = 256
 
 // Version is the semantic version of github.com/bonjoski/kit.
-var Version = "0.1.1"
+var Version = "0.1.2"
 
 // Commit is the optional build-time VCS commit SHA injected via -ldflags.
 var Commit = "none"

@@ -489,7 +489,7 @@ func checkUnknownAndRequired(spec *manifestSchema, obj map[string]any) []Validat
 	if denyAdditional {
 		for _, k := range sortedKeys(obj) {
 			if _, ok := spec.Schema.Properties[k]; !ok {
-				errs = append(errs, ValidationError{Field: safeUnknownFieldLabel(k), Code: "UNKNOWN_FIELD", Message: "unknown policy field rejected (additionalProperties=false)"})
+				errs = append(errs, ValidationError{Field: "<unknown>", Code: "UNKNOWN_FIELD", Message: "unknown policy field rejected (additionalProperties=false)"})
 			}
 		}
 	}
@@ -499,23 +499,6 @@ func checkUnknownAndRequired(spec *manifestSchema, obj map[string]any) []Validat
 		}
 	}
 	return errs
-}
-
-var safeKeyLabelRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,32}$`)
-
-// safeUnknownFieldLabel avoids reflecting raw control/ANSI/bidi bytes or long secret-like keys.
-func safeUnknownFieldLabel(k string) string {
-	if !safeKeyLabelRe.MatchString(k) {
-		return "<unknown>"
-	}
-	// Reject keys matching common token prefixes even within 32 chars.
-	low := strings.ToLower(k)
-	for _, prefix := range []string{"sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "akia", "asia", "aiza", "xox"} {
-		if strings.HasPrefix(low, prefix) {
-			return "<unknown>"
-		}
-	}
-	return k
 }
 
 func validateProperty(field string, prop propSchema, val any) []ValidationError {
@@ -573,7 +556,7 @@ func validateProperty(field string, prop propSchema, val any) []ValidationError 
 					})
 					continue
 				}
-				errs = append(errs, validateProperty(field+"."+safeUnknownFieldLabel(k), *prop.AdditionalProperties, m[k])...)
+				errs = append(errs, validateProperty(field+".<entry>", *prop.AdditionalProperties, m[k])...)
 			}
 			if len(errs) > MaxValidationErrors {
 				return errs[:MaxValidationErrors]
@@ -651,13 +634,10 @@ func inEnum(enum []any, target string) bool {
 
 func hasControlChars(s string) bool {
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
 			return true
 		}
-		if r == 0x200e || r == 0x200f || r == 0x061c || r == 0x2028 || r == 0x2029 {
-			return true
-		}
-		if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		if unicode.Is(unicode.Cf, r) {
 			return true
 		}
 	}

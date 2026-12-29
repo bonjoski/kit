@@ -7,21 +7,23 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // FixForwardError represents a structured CLI failure with calm summary,
 // copy-pasteable remediation command, and optional progressive-disclosure context.
 type FixForwardError struct {
-	Tool           string   `json:"tool"`
-	Code           string   `json:"code"`
-	EnvVar         string   `json:"env_var,omitempty"`
-	Field          string   `json:"field,omitempty"`
-	Summary        string   `json:"summary"`
-	RemediationCmd string   `json:"remediation_cmd"`
-	WhyOneLiner    string   `json:"why"`
-	DeepWhy        string   `json:"deep_why,omitempty"`
-	References     []string `json:"references,omitempty"`
-	ExitCode       int      `json:"exit_code"`
+	Tool            string   `json:"tool"`
+	Code            string   `json:"code"`
+	EnvVar          string   `json:"env_var,omitempty"`
+	Field           string   `json:"field,omitempty"`
+	Summary         string   `json:"summary"`
+	RemediationCmd  string   `json:"remediation_cmd"`
+	WhyOneLiner     string   `json:"why"`
+	DeepWhy         string   `json:"deep_why,omitempty"`
+	References      []string `json:"references,omitempty"`
+	ExitCode        int      `json:"exit_code"`
+	SupportsExplain bool     `json:"-"`
 }
 
 func (e *FixForwardError) Error() string {
@@ -83,14 +85,17 @@ func (e *FixForwardError) Render(w io.Writer, asJSON bool, showWhy bool) error {
 			codeArg := sanitizeSingleLine(strings.ToLower(e.Code))
 			isUsageErr := e.ExitCode == 2 || strings.Contains(codeArg, "unknown_flag") || strings.Contains(codeArg, "usage") || strings.Contains(codeArg, "conflicting_flags")
 			if !isUsageErr {
-				hint := fmt.Sprintf("re-run with --why or `%s explain %s` for details", tool, codeArg)
-				if codeArg == "" {
-					hint = "re-run with --why for details"
+				canExplain := e.SupportsExplain && ValidateRemediationToken(tool) && ValidateRemediationToken(codeArg)
+				hint := "re-run with --why for details"
+				if canExplain {
+					hint = fmt.Sprintf("re-run with --why or `%s explain %s` for details", tool, codeArg)
 				}
 				if whyLine != "" {
 					whyLine = fmt.Sprintf("%s (%s)", whyLine, hint)
-				} else {
+				} else if canExplain {
 					whyLine = fmt.Sprintf("Run `%s explain %s` (or re-run with --why) for details.", tool, codeArg)
+				} else {
+					whyLine = "Re-run with --why for details."
 				}
 			}
 		}
@@ -231,13 +236,10 @@ func sanitizeTerminalText(s string) string {
 			b.WriteRune(r)
 			continue
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
 			continue
 		}
-		if r == 0x200e || r == 0x200f || r == 0x061c || r == 0x2028 || r == 0x2029 {
-			continue
-		}
-		if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		if unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		b.WriteRune(r)
