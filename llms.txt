@@ -1,0 +1,16 @@
+# kit (github.com/bonjoski/kit)
+
+> Zero-dependency, pure-Go (`CGO_ENABLED=0`, `go 1.27.5`), Apache-2.0 library of security-hardened stdlib primitives for local Go CLIs and daemons.
+
+## Packages (v0.1.0)
+- `github.com/bonjoski/kit/buildinfo`: Single-source version constants, `runtime/debug` VCS `Resolve`, and `CheckVersionFile` test helper.
+- `github.com/bonjoski/kit/ux`: `FixForwardError` structured CLI errors with ANSI/bidi stripping, `ValidateRemediationToken`, `IOStreams`, and `ExitCodeFromError`.
+- `github.com/bonjoski/kit/epvp`: Schema-driven, fail-closed `BONJOSKI_POLICY_<TOOL>` JSON validator (`64 KiB` cap, duplicate-key rejection, depth limit, redacted errors).
+- `github.com/bonjoski/kit/redact`: Generic `Secret[T]` redaction wrapper, `ZeroBytes`, `ShannonEntropy`, `DefaultPatterns`, `ScrubString`, `HasSecret`, and nonce-bound bounded `TokenMap`.
+- `github.com/bonjoski/kit/logging`: `log/slog` builder with default `RedactingHandler`, `NewStdioMCPLogger` (`os.Stderr` only), and correlation ID context helpers.
+- `github.com/bonjoski/kit/fsconfine`: `os.OpenRoot` symlink-safe directory descent, `WriteAtomic`, `ReadRegularBounded`, `EnsureConfinedDir0700`, `OpenConfinedAppendFile`, and `CheckPermStrict`.
+- `github.com/bonjoski/kit/proc`: Safe `exec.CommandContext` builder and runner with `SIGTERM`/`WaitDelay`, process-group cancellation, allowlisted `cmd.Env`, NUL checks, and bounded stdout/stderr.
+- `github.com/bonjoski/kit/testkit`: Reusable adversarial test helpers (symlink escape, oversized HTTP body, Slowloris timeout, stdout purity, concurrent race runner).
+
+## License
+Apache-2.0 (`Copyright 2026 Ben Skolmoski`).

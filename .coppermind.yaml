@@ -1,0 +1,11 @@
+scope: bonjoski/kit
+paths:
+  epvp: bonjoski/kit/epvp
+  ux: bonjoski/kit/ux
+  buildinfo: bonjoski/kit/buildinfo
+  logging: bonjoski/kit/logging
+  redact: bonjoski/kit/redact
+  fsconfine: bonjoski/kit/fsconfine
+  proc: bonjoski/kit/proc
+  testkit: bonjoski/kit/testkit
+require_test_proof: true
