@@ -136,11 +136,147 @@ func TestAdversarialUnknownKeyNoSecretOrANSIEcho(t *testing.T) {
 
 func TestAdversarialUnsupportedSchemaTypeFailsClosed(t *testing.T) {
 	t.Parallel()
-	for _, typ := range []string{"array", "str", "unknown", ""} {
+	for _, typ := range []string{"tuple", "str", "unknown", ""} {
 		manifest := fmt.Sprintf(`{"tool":"demo","schema":{"properties":{"roles":{"type":%q}}}}`, typ)
 		if _, err := NewValidator("demo", []byte(manifest)); err == nil {
 			t.Errorf("expected NewValidator to reject unsupported type %q", typ)
 		}
+	}
+}
+
+func TestAdversarialArraySchemaValidation(t *testing.T) {
+	t.Parallel()
+	manifest := []byte(`{
+	  "tool": "arr-demo",
+	  "schema": {
+	    "additionalProperties": false,
+	    "properties": {
+	      "paths": {
+	        "type": "array",
+	        "items": { "type": "string", "pattern": "^[a-z0-9_./-]+$" }
+	      },
+	      "modes": {
+	        "type": "array",
+	        "items": { "type": "string", "enum": ["strict", "audit"] }
+	      },
+	      "ports": {
+	        "type": "array",
+	        "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+	      }
+	    }
+	  }
+	}`)
+	v, err := NewValidator("arr-demo", manifest)
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	var dst struct {
+		Paths []string `json:"paths"`
+		Modes []string `json:"modes"`
+		Ports []int    `json:"ports"`
+	}
+	if set, lErr := v.LoadEnvValueInto(`{"paths":["a/b","c.txt"],"modes":["strict"],"ports":[443,8443]}`, true, &dst); !set || lErr != nil {
+		t.Fatalf("expected valid array policy, got set=%v err=%v", set, lErr)
+	}
+	if len(dst.Paths) != 2 || len(dst.Modes) != 1 || len(dst.Ports) != 2 {
+		t.Fatalf("unexpected decoded arrays: %+v", dst)
+	}
+
+	secret := "SECRET_ARR_SENTINEL_77"
+	tooMany := make([]string, MaxArrayItems+1)
+	for i := range tooMany {
+		tooMany[i] = `"a"`
+	}
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"not-array", `{"paths":"a/b"}`},
+		{"too-many", `{"paths":[` + strings.Join(tooMany, ",") + `]}`},
+		{"bad-item-type", `{"paths":[123]}`},
+		{"bad-pattern-no-echo", `{"paths":["` + secret + `!"]}`},
+		{"bad-enum-no-echo", `{"modes":["` + secret + `"]}`},
+		{"control-char-item", "{\"paths\":[\"ok\\n\"]}"},
+		{"bidi-item", "{\"paths\":[\"ok\\u202e\"]}"},
+		{"float-in-int-array", `{"ports":[443.0]}`},
+		{"out-of-range-int-array", `{"ports":[70000]}`},
+	}
+	for _, tc := range cases {
+		_, tcErr := v.LoadEnvValueInto(tc.raw, true, nil)
+		if tcErr == nil {
+			t.Errorf("%s: expected rejection", tc.name)
+			continue
+		}
+		if strings.Contains(tcErr.Error(), secret) {
+			t.Errorf("%s: leaked secret in error: %v", tc.name, tcErr)
+		}
+	}
+
+	// Exact MaxArrayItems=256 boundary accepted; null array rejected.
+	exact256 := make([]string, MaxArrayItems)
+	for i := range exact256 {
+		exact256[i] = `"ok"`
+	}
+	if set, lErr := v.LoadEnvValueInto(`{"paths":[`+strings.Join(exact256, ",")+`]}`, true, nil); !set || lErr != nil {
+		t.Fatalf("expected exact MaxArrayItems=%d to pass, got set=%v err=%v", MaxArrayItems, set, lErr)
+	}
+	if _, lErr := v.LoadEnvValueInto(`{"paths":null}`, true, nil); lErr == nil {
+		t.Error("expected null array to be rejected")
+	}
+
+	// Missing, null, or empty items schema rejected fail-closed.
+	for _, badSchema := range []string{
+		`{"tool":"x","schema":{"properties":{"roles":{"type":"array"}}}}`,
+		`{"tool":"x","schema":{"properties":{"roles":{"type":"array","items":null}}}}`,
+		`{"tool":"x","schema":{"properties":{"roles":{"type":"array","items":{}}}}}`,
+	} {
+		if _, vErr := NewValidator("x", []byte(badSchema)); vErr == nil {
+			t.Errorf("expected array schema rejection for %s", badSchema)
+		}
+	}
+
+	// Object-inside-array duplicate and Unicode case-fold keys rejected.
+	objArrManifest := []byte(`{"tool":"oa","schema":{"properties":{"rules":{"type":"array","items":{"type":"object"}}}}}`)
+	oav, err := NewValidator("oa", objArrManifest)
+	if err != nil {
+		t.Fatalf("NewValidator objArr: %v", err)
+	}
+	for _, raw := range []string{
+		`{"rules":[{"k":1,"k":2}]}`,
+		`{"rules":[{"key":1,"\u212aey":2}]}`,
+	} {
+		if _, lErr := oav.LoadEnvValueInto(raw, true, nil); lErr == nil {
+			t.Errorf("expected object-in-array dup/fold rejection for %s", raw)
+		}
+	}
+
+	// 2D nested array validation + MaxValidationErrors amplification cap.
+	matManifest := []byte(`{"tool":"mat","schema":{"properties":{"m":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}}}`)
+	mv, err := NewValidator("mat", matManifest)
+	if err != nil {
+		t.Fatalf("NewValidator mat: %v", err)
+	}
+	if set, err := mv.LoadEnvValueInto(`{"m":[["a","b"],["c"]]}`, true, nil); !set || err != nil {
+		t.Fatalf("expected valid 2D array, got set=%v err=%v", set, err)
+	}
+	row := "[" + strings.TrimSuffix(strings.Repeat("1,", MaxArrayItems), ",") + "]"
+	rows := make([]string, 100)
+	for i := range rows {
+		rows[i] = row
+	}
+	errs, _ := mv.ValidatePolicyBlock([]byte(`{"m":[` + strings.Join(rows, ",") + `]}`))
+	if len(errs) == 0 || len(errs) > MaxValidationErrors {
+		t.Fatalf("expected bounded error count in (0, %d], got %d", MaxValidationErrors, len(errs))
+	}
+
+	// compilePropSchema depth check directly (bypassing JSON envelope nesting cap).
+	deep := propSchema{Type: "string"}
+	for range MaxNestingDepth + 2 {
+		inner := deep
+		deep = propSchema{Type: "array", Items: &inner}
+	}
+	if _, err := compilePropSchema(deep, 0); err == nil {
+		t.Error("expected compilePropSchema to reject deeply nested array schema")
 	}
 }
 

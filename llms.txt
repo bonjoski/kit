@@ -2,13 +2,13 @@
 
 > Zero-dependency, pure-Go (`CGO_ENABLED=0`, `go 1.27.5`), Apache-2.0 library of security-hardened stdlib primitives for local Go CLIs and daemons, plus optional isolated sub-module `github.com/bonjoski/kit/uds`.
 
-## Root Packages (`v0.1.0`, Zero External Dependencies)
+## Root Packages (`v0.1.1`, Zero External Dependencies)
 - `github.com/bonjoski/kit/buildinfo`: Single-source version constants, `runtime/debug` VCS `Resolve`, and `CheckVersionFile` test helper.
 - `github.com/bonjoski/kit/ux`: `FixForwardError` structured CLI errors with ANSI/bidi stripping, `ValidateRemediationToken`, `IOStreams`, and `ExitCodeFromError`.
-- `github.com/bonjoski/kit/epvp`: Schema-driven, fail-closed `BONJOSKI_POLICY_<TOOL>` JSON validator (`64 KiB` cap, duplicate-key rejection, depth limit, redacted errors).
+- `github.com/bonjoski/kit/epvp`: Schema-driven, fail-closed `BONJOSKI_POLICY_<TOOL>` JSON validator (`64 KiB` cap, typed array/object schemas, duplicate-key rejection, depth/error limits, redacted errors).
 - `github.com/bonjoski/kit/redact`: Generic `Secret[T]` redaction wrapper, `ZeroBytes`, `ShannonEntropy`, `DefaultPatterns`, `ScrubString`, `HasSecret`, and nonce-bound bounded `TokenMap`.
 - `github.com/bonjoski/kit/logging`: `log/slog` builder with default `RedactingHandler`, `NewStdioMCPLogger` (`os.Stderr` only), and correlation ID context helpers.
-- `github.com/bonjoski/kit/fsconfine`: `os.OpenRoot` symlink-safe directory descent, `WriteAtomic`, `ReadRegularBounded`, `EnsureConfinedDir0700`, `OpenConfinedAppendFile`, and `CheckPermStrict`.
+- `github.com/bonjoski/kit/fsconfine`: `os.OpenRoot` symlink-safe directory descent, `WriteAtomic`, `ReadRegularBounded`/`ReadRegularBoundedWithCheck`/`ReadConfinedRegularFileWithCheck` (`os.SameFile` + dual `Lstat`/`Stat` checks), `EnsureConfinedDir0700`, `OpenConfinedAppendFile`, and `CheckPermStrict`.
 - `github.com/bonjoski/kit/proc`: Safe `exec.CommandContext` builder and runner with `SIGTERM`/`WaitDelay`, process-group cancellation, allowlisted `cmd.Env`, NUL checks, and bounded stdout/stderr.
 - `github.com/bonjoski/kit/safehttp`: SSRF `net.Dialer.Control` & IP-pinned HTTP client, pinned loopback client, hardened 5-timeout `http.Server` with `/healthz` + `/readyz` + anti-DNS-rebinding + lock-free `Shutdown`, and `ReadBounded`.
 - `github.com/bonjoski/kit/resilience`: Per-target circuit `Breaker` (lock-free across I/O, panic-safe half-open probes) and full/decorrelated jittered exponential `Retry`.

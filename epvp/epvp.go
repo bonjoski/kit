@@ -25,10 +25,14 @@ const (
 	MaxRequestBytes = MaxEnvPolicyBytes
 	// MaxMapEntries caps object map entries to prevent resource exhaustion.
 	MaxMapEntries = 256
+	// MaxArrayItems caps array lengths to prevent resource exhaustion.
+	MaxArrayItems = 256
 	// MaxStringLen caps individual string values to prevent resource exhaustion.
 	MaxStringLen = 512
 	// MaxNestingDepth caps JSON container nesting depth to prevent stack exhaustion.
 	MaxNestingDepth = 16
+	// MaxValidationErrors caps reported ValidationError entries to prevent response amplification.
+	MaxValidationErrors = 64
 )
 
 // ErrPolicyInvalid is returned when a policy payload fails fail-closed validation.
@@ -87,6 +91,7 @@ type propSchema struct {
 	MinLength            *int        `json:"minLength"`
 	MaxLength            *int        `json:"maxLength"`
 	Pattern              string      `json:"pattern"`
+	Items                *propSchema `json:"items"`
 	AdditionalProperties *propSchema `json:"additionalProperties"`
 	re                   *regexp.Regexp
 }
@@ -157,6 +162,10 @@ func compilePropSchema(p propSchema, depth int) (propSchema, error) {
 	}
 	switch p.Type {
 	case "string", "boolean", "integer", "number", "object":
+	case "array":
+		if p.Items == nil {
+			return p, errors.New("array schema requires items definition")
+		}
 	default:
 		return p, fmt.Errorf("unsupported schema property type %q", p.Type)
 	}
@@ -166,6 +175,13 @@ func compilePropSchema(p propSchema, depth int) (propSchema, error) {
 			return p, fmt.Errorf("compile pattern: %w", err)
 		}
 		p.re = re
+	}
+	if p.Items != nil {
+		sub, err := compilePropSchema(*p.Items, depth+1)
+		if err != nil {
+			return p, err
+		}
+		p.Items = &sub
 	}
 	if p.AdditionalProperties != nil {
 		sub, err := compilePropSchema(*p.AdditionalProperties, depth+1)
@@ -319,6 +335,10 @@ func (v *Validator) ValidatePolicyBlock(rawPolicy []byte) ([]ValidationError, []
 	var warnings []string
 	errs = append(errs, checkUnknownAndRequired(&v.spec, obj)...)
 	for _, k := range sortedKeys(obj) {
+		if len(errs) >= MaxValidationErrors {
+			errs = errs[:MaxValidationErrors]
+			break
+		}
 		prop, known := v.spec.Schema.Properties[k]
 		if !known {
 			// Reject case-variant or Unicode-folded collisions with declared schema properties
@@ -342,6 +362,9 @@ func (v *Validator) ValidatePolicyBlock(rawPolicy []byte) ([]ValidationError, []
 				warnings = append(warnings, "fail_closed_on_error=false weakens fail-closed guarantees")
 			}
 		}
+	}
+	if len(errs) > MaxValidationErrors {
+		errs = errs[:MaxValidationErrors]
 	}
 	return errs, warnings
 }
@@ -507,6 +530,27 @@ func validateProperty(field string, prop propSchema, val any) []ValidationError 
 		return validateInt(field, prop, val)
 	case "number":
 		return validateNumber(field, prop, val)
+	case "array":
+		arr, ok := val.([]any)
+		if !ok {
+			return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be an array"}}
+		}
+		if len(arr) > MaxArrayItems {
+			return []ValidationError{{Field: field, Code: "LIMIT_EXCEEDED", Message: field + " exceeds maximum item count"}}
+		}
+		if prop.Items != nil {
+			var errs []ValidationError
+			for i, elem := range arr {
+				if len(errs) >= MaxValidationErrors {
+					return errs[:MaxValidationErrors]
+				}
+				errs = append(errs, validateProperty(fmt.Sprintf("%s[%d]", field, i), *prop.Items, elem)...)
+			}
+			if len(errs) > MaxValidationErrors {
+				return errs[:MaxValidationErrors]
+			}
+			return errs
+		}
 	case "object":
 		m, ok := val.(map[string]any)
 		if !ok {
@@ -518,6 +562,9 @@ func validateProperty(field string, prop propSchema, val any) []ValidationError 
 		if prop.AdditionalProperties != nil {
 			var errs []ValidationError
 			for _, k := range sortedKeys(m) {
+				if len(errs) >= MaxValidationErrors {
+					return errs[:MaxValidationErrors]
+				}
 				if strings.TrimSpace(k) == "" || len(k) > MaxStringLen || hasControlChars(k) {
 					errs = append(errs, ValidationError{
 						Field:   field,
@@ -527,6 +574,9 @@ func validateProperty(field string, prop propSchema, val any) []ValidationError 
 					continue
 				}
 				errs = append(errs, validateProperty(field+"."+safeUnknownFieldLabel(k), *prop.AdditionalProperties, m[k])...)
+			}
+			if len(errs) > MaxValidationErrors {
+				return errs[:MaxValidationErrors]
 			}
 			return errs
 		}

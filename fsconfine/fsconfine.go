@@ -24,6 +24,8 @@ var (
 	ErrSymlink = errors.New("fsconfine: symlink rejected")
 	// ErrPermTooOpen is returned when file or directory permissions are broader than allowed.
 	ErrPermTooOpen = errors.New("fsconfine: permissions too permissive")
+	// ErrFileReplaced is returned when a file inode changes between Lstat and open.
+	ErrFileReplaced = errors.New("fsconfine: file replaced during open")
 )
 
 func isAllowedSystemRootSymlink(prefix string) bool {
@@ -325,6 +327,13 @@ func WriteConfinedFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 // ReadRegularBounded reads up to maxBytes from a regular non-symlink file name inside dir.
 func ReadRegularBounded(dir, name string, maxBytes int64) ([]byte, error) {
+	return ReadRegularBoundedWithCheck(dir, name, maxBytes, nil)
+}
+
+// ReadRegularBoundedWithCheck reads up to maxBytes from a regular non-symlink file name
+// inside dir, enforcing os.SameFile and validateFI on both Lstat and opened-fd Stat metadata
+// to close TOCTOU swaps (callers racing with WriteAtomic should retry on ErrFileReplaced).
+func ReadRegularBoundedWithCheck(dir, name string, maxBytes int64, validateFI func(os.FileInfo) error) ([]byte, error) {
 	if err := validateBaseName(name); err != nil {
 		return nil, err
 	}
@@ -347,6 +356,11 @@ func ReadRegularBounded(dir, name string, maxBytes int64) ([]byte, error) {
 	if !lfi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s", ErrNotRegular, name)
 	}
+	if validateFI != nil {
+		if vErr := validateFI(lfi); vErr != nil {
+			return nil, vErr
+		}
+	}
 
 	f, err := root.OpenFile(name, os.O_RDONLY|nonBlockOpenFlag|noFollowOpenFlag, 0)
 	if err != nil {
@@ -360,6 +374,14 @@ func ReadRegularBounded(dir, name string, maxBytes int64) ([]byte, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s", ErrNotRegular, name)
+	}
+	if !os.SameFile(lfi, fi) {
+		return nil, fmt.Errorf("%w: %s", ErrFileReplaced, name)
+	}
+	if validateFI != nil {
+		if vErr := validateFI(fi); vErr != nil {
+			return nil, vErr
+		}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
@@ -379,6 +401,16 @@ func ReadConfinedFileBounded(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	return ReadRegularBounded(dir, base, maxBytes)
+}
+
+// ReadConfinedRegularFileWithCheck reads up to maxBytes from a regular non-symlink file at path
+// while enforcing validateFI on both Lstat and opened-fd Stat metadata.
+func ReadConfinedRegularFileWithCheck(path string, maxBytes int64, validateFI func(os.FileInfo) error) ([]byte, error) {
+	_, dir, base, err := ValidateFilePath(path)
+	if err != nil {
+		return nil, err
+	}
+	return ReadRegularBoundedWithCheck(dir, base, maxBytes, validateFI)
 }
 
 // RemoveConfinedFile unlinks a non-symlink, non-directory path inside an os.OpenRoot-confined parent directory.

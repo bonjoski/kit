@@ -149,3 +149,53 @@ func TestAdversarialConcurrentAtomicWrites(t *testing.T) {
 		t.Fatalf("expected valid final file: data=%q err=%v", data, err)
 	}
 }
+
+func TestReadConfinedRegularFileWithCheck(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "checked.txt")
+	if err := WriteConfinedFileAtomic(path, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	data, err := ReadConfinedRegularFileWithCheck(path, 64, func(fi os.FileInfo) error {
+		calls++
+		return CheckPermStrict(fi, 0o600)
+	})
+	if err != nil || string(data) != "ok" {
+		t.Fatalf("unexpected result: data=%q err=%v", data, err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected validateFI to run on both Lstat and opened-fd Stat (2 calls), got %d", calls)
+	}
+	sentinel := errors.New("rejected metadata")
+	if data, err := ReadConfinedRegularFileWithCheck(path, 64, func(os.FileInfo) error {
+		return sentinel
+	}); data != nil || !errors.Is(err, sentinel) {
+		t.Fatalf("expected nil data and validateFI lstat error, got data=%q err=%v", data, err)
+	}
+
+	// Post-open fd Stat rejection (call 2).
+	callNum := 0
+	if data, err := ReadConfinedRegularFileWithCheck(path, 64, func(os.FileInfo) error {
+		callNum++
+		if callNum == 2 {
+			return sentinel
+		}
+		return nil
+	}); data != nil || !errors.Is(err, sentinel) {
+		t.Fatalf("expected nil data and post-open validateFI error, got data=%q err=%v", data, err)
+	}
+
+	// Inode swap between Lstat and open triggers ErrFileReplaced.
+	swapped := false
+	if data, err := ReadConfinedRegularFileWithCheck(path, 64, func(os.FileInfo) error {
+		if !swapped {
+			swapped = true
+			return WriteConfinedFileAtomic(path, []byte("new-inode"), 0o600)
+		}
+		return nil
+	}); data != nil || !errors.Is(err, ErrFileReplaced) {
+		t.Fatalf("expected nil data and ErrFileReplaced on inode swap, got data=%q err=%v", data, err)
+	}
+}
