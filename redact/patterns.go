@@ -47,8 +47,12 @@ var defaultPatterns = []SecretPattern{
 		Regex: regexp.MustCompile(`(?:^|[^a-zA-Z0-9])(xox[baprs]-[0-9a-zA-Z\-]{10,128})\b`),
 	},
 	{
+		// RFC 3986 authority boundary: allow delimiters (,;)}]) and '@' inside passwords
+		// while stopping at whitespace, quotes, or '/'. Stop host at delimiter chars so
+		// pathless delimited URI lists do not swallow subsequent URIs. Unencoded quotes/slashes
+		// in passwords should be percent-encoded or handled via TokenMap.
 		Name:  "Database Connection URI",
-		Regex: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/[^:\s/]+:([^\s"'` + "`" + `,;)}\]]+)@[^@\s/"'\\]+`),
+		Regex: regexp.MustCompile(`\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps):\/\/[^:\s/]+:([^\s"'` + "`" + `/]+)@[^@\s/"'\\,;)}\]]+`),
 	},
 	{
 		Name:  "Private Key Block",
@@ -75,9 +79,12 @@ var defaultPatterns = []SecretPattern{
 		Regex: regexp.MustCompile(`(?i)(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|bearer|credential)\s*[:=]\s*'([^'\r\n]{8,})'`),
 	},
 	{
+		// Deliberately stops at ,;)}] delimiters to isolate multi-pair assignments (e.g.
+		// k1=v1,k2=v2) and avoid false positives on short literals like password=false,retries=3.
+		// Unquoted values containing literal delimiters should be quoted.
+		// Put \[REDACTED\]... first (RE2 leftmost-first) so short suffixes after [REDACTED] still match.
 		Name:  "Unquoted Key Assignment",
-		Regex: regexp.MustCompile(`(?i)\b(?:[a-z0-9_.-]*[_.-])?(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|credential)\s*[:=]\s*([^\s"'` + "`" + `]*[^\s"'` + "`" + `,;)}\]])`),
-		MinLen: 8,
+		Regex: regexp.MustCompile(`(?i)\b(?:[a-z0-9_.-]*[_.-])?(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|credential)\s*[:=]\s*(\[REDACTED\][^\s"'` + "`" + `,;)}\]]+|[^\s"'` + "`" + `,;)}\]]{8,})`),
 	},
 }
 
@@ -141,9 +148,30 @@ func HasSecret(s string, patterns ...SecretPattern) bool {
 	return false
 }
 
+var (
+	tokenMapPlaceholderRe = regexp.MustCompile(`^\[REDACTED:[A-Z0-9_]+:(?:[0-9a-f]{16}:[0-9]+|OVERFLOW)$`)
+)
+
+func isBracketedPlaceholderAt(s string, end int, candidate string) bool {
+	if (candidate == "[REDACTED_SECRET" || tokenMapPlaceholderRe.MatchString(candidate)) && end < len(s) && s[end] == ']' {
+		after := end + 1
+		if after == len(s) {
+			return true
+		}
+		switch s[after] {
+		case ' ', '\t', '\r', '\n', ',', ';', ')', '}', ']', '"', '\'', '`':
+			return true
+		}
+	}
+	return false
+}
+
 func isAlreadyRedacted(s string, start, end int) bool {
 	candidate := s[start:end]
 	if candidate == redactedPlaceholder {
+		return true
+	}
+	if isBracketedPlaceholderAt(s, end, candidate) {
 		return true
 	}
 	if candidate == "[REDACTED" && strings.HasPrefix(s[start:], redactedPlaceholder) {
@@ -152,7 +180,7 @@ func isAlreadyRedacted(s string, start, end int) bool {
 			return true
 		}
 		switch s[after] {
-		case ' ', '\t', '\r', '\n', ',', ';', ')', '}', ']', '"', '\'', '`', '@':
+		case ' ', '\t', '\r', '\n', ',', ';', ')', '}', ']', '"', '\'', '`':
 			return true
 		}
 	}
