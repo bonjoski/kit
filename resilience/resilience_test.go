@@ -120,3 +120,101 @@ func TestIsTransientHTTPStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestBreaker_HalfOpenNonTrippingErrorDoesNotClose(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	nonTripping := errors.New("policy deny")
+	upstreamFail := errors.New("upstream 503")
+
+	b, err := resilience.NewBreaker(resilience.BreakerConfig{
+		FailureThreshold:  1,
+		ResetTimeout:      10 * time.Second,
+		HalfOpenMaxProbes: 1,
+		SuccessThreshold:  1,
+		ShouldTrip: func(err error) bool {
+			return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, nonTripping)
+		},
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewBreaker: %v", err)
+	}
+
+	if err := b.Do(t.Context(), func(context.Context) error { return upstreamFail }); !errors.Is(err, upstreamFail) {
+		t.Fatalf("initial failure = %v, want upstreamFail", err)
+	}
+	if b.State() != resilience.StateOpen {
+		t.Fatalf("state after failure = %v, want open", b.State())
+	}
+
+	now = now.Add(11 * time.Second)
+	if b.State() != resilience.StateHalfOpen {
+		t.Fatalf("state after reset timeout = %v, want half-open", b.State())
+	}
+
+	// Non-tripping context.Canceled probe must release slot without closing breaker.
+	if err := b.Do(t.Context(), func(context.Context) error { return context.Canceled }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled probe = %v, want context.Canceled", err)
+	}
+	if b.State() != resilience.StateHalfOpen || b.Counts().HalfOpenInFlight != 0 || b.Counts().ConsecutiveSuccesses != 0 {
+		t.Fatalf("after canceled probe: state=%v counts=%+v, want half-open with 0 in-flight/successes", b.State(), b.Counts())
+	}
+
+	// Custom non-tripping probe error must also leave breaker half-open.
+	if err := b.Do(t.Context(), func(context.Context) error { return nonTripping }); !errors.Is(err, nonTripping) {
+		t.Fatalf("non-tripping probe = %v, want nonTripping", err)
+	}
+	if b.State() != resilience.StateHalfOpen || b.Counts().HalfOpenInFlight != 0 || b.Counts().ConsecutiveSuccesses != 0 {
+		t.Fatalf("after non-tripping probe: state=%v counts=%+v, want half-open with 0 in-flight/successes", b.State(), b.Counts())
+	}
+
+	// Only a real nil success closes the half-open breaker.
+	if err := b.Do(t.Context(), func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("healthy probe failed: %v", err)
+	}
+	if b.State() != resilience.StateClosed {
+		t.Fatalf("state after healthy probe = %v, want closed", b.State())
+	}
+}
+
+func TestBreaker_ClosedNonTrippingErrorDoesNotResetFailures(t *testing.T) {
+	t.Parallel()
+
+	upstreamFail := errors.New("upstream 503")
+	nonTripping := errors.New("policy deny")
+	b, err := resilience.NewBreaker(resilience.BreakerConfig{
+		FailureThreshold: 2,
+		ResetTimeout:     10 * time.Second,
+		ShouldTrip: func(err error) bool {
+			return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, nonTripping)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBreaker: %v", err)
+	}
+
+	if err := b.Do(t.Context(), func(context.Context) error { return upstreamFail }); !errors.Is(err, upstreamFail) {
+		t.Fatalf("failure 1 = %v, want upstreamFail", err)
+	}
+	if got := b.Counts().ConsecutiveFailures; got != 1 {
+		t.Fatalf("failures after err 1 = %d, want 1", got)
+	}
+
+	for _, ignored := range []error{context.Canceled, nonTripping} {
+		if err := b.Do(t.Context(), func(context.Context) error { return ignored }); !errors.Is(err, ignored) {
+			t.Fatalf("ignored call = %v, want %v", err, ignored)
+		}
+		if got := b.Counts().ConsecutiveFailures; got != 1 {
+			t.Fatalf("failures after ignored %v = %d, want 1", ignored, got)
+		}
+	}
+
+	if err := b.Do(t.Context(), func(context.Context) error { return upstreamFail }); !errors.Is(err, upstreamFail) {
+		t.Fatalf("failure 2 = %v, want upstreamFail", err)
+	}
+	if b.State() != resilience.StateOpen {
+		t.Fatalf("state after 2nd real failure = %v, want open", b.State())
+	}
+}

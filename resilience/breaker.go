@@ -200,15 +200,33 @@ func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error 
 	defer func() {
 		if !completed {
 			// Ensure a panic inside fn releases the half-open slot and records failure.
-			b.afterCall(gen, probe, true)
+			b.afterCall(gen, probe, outcomeFailure)
 		}
 	}()
 
 	callErr := fn(ctx)
-	tripped := b.shouldTrip(callErr)
-	b.afterCall(gen, probe, tripped)
+	outcome := classifyOutcome(callErr, b.shouldTrip)
+	b.afterCall(gen, probe, outcome)
 	completed = true
 	return callErr
+}
+
+type callOutcome uint8
+
+const (
+	outcomeSuccess callOutcome = iota
+	outcomeIgnore
+	outcomeFailure
+)
+
+func classifyOutcome(err error, shouldTrip func(error) bool) callOutcome {
+	if err == nil {
+		return outcomeSuccess
+	}
+	if shouldTrip(err) {
+		return outcomeFailure
+	}
+	return outcomeIgnore
 }
 
 func (b *Breaker) advanceStateLocked(now time.Time) {
@@ -243,7 +261,7 @@ func (b *Breaker) beforeCall() (gen uint64, isHalfOpenProbe bool, err error) {
 	}
 }
 
-func (b *Breaker) afterCall(gen uint64, isHalfOpenProbe bool, failed bool) {
+func (b *Breaker) afterCall(gen uint64, isHalfOpenProbe bool, outcome callOutcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -257,7 +275,8 @@ func (b *Breaker) afterCall(gen uint64, isHalfOpenProbe bool, failed bool) {
 		b.halfOpenInFlight--
 	}
 
-	if failed {
+	switch outcome {
+	case outcomeFailure:
 		b.successes = 0
 		switch b.state {
 		case StateHalfOpen:
@@ -274,24 +293,24 @@ func (b *Breaker) afterCall(gen uint64, isHalfOpenProbe bool, failed bool) {
 				b.openedAt = now
 			}
 		}
-		return
-	}
-
-	// Success or non-tripping error.
-	switch b.state {
-	case StateClosed:
-		b.failures = 0
-	case StateHalfOpen:
-		if isHalfOpenProbe {
-			b.successes++
-			if b.successes >= b.successThreshold {
-				b.generation++
-				b.state = StateClosed
-				b.failures = 0
-				b.successes = 0
-				b.halfOpenInFlight = 0
-				b.openedAt = time.Time{}
+	case outcomeSuccess:
+		switch b.state {
+		case StateClosed:
+			b.failures = 0
+		case StateHalfOpen:
+			if isHalfOpenProbe {
+				b.successes++
+				if b.successes >= b.successThreshold {
+					b.generation++
+					b.state = StateClosed
+					b.failures = 0
+					b.successes = 0
+					b.halfOpenInFlight = 0
+					b.openedAt = time.Time{}
+				}
 			}
 		}
+	case outcomeIgnore:
+		// Non-tripping error: release any half-open probe slot without mutating failure/success streaks.
 	}
 }
