@@ -143,6 +143,104 @@ func TestAdversarialDefaultConfigAndCustomPatternPreserveRedaction(t *testing.T)
 	}
 }
 
+func TestAdversarialParseFormatAndLevel(t *testing.T) {
+	t.Parallel()
+
+	badFormats := []string{"", "   ", "\t\n", "yaml", "plain", "json\x00", "json\u200b", "text\njson", "json\x1b[31m"}
+	for _, raw := range badFormats {
+		got, err := ParseFormat(raw)
+		if !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("ParseFormat(%q) = (%q, %v), want ErrInvalidFormat", raw, got, err)
+		}
+		if got != "" {
+			t.Fatalf("ParseFormat(%q) returned non-empty format %q on error", raw, got)
+		}
+		if strings.ContainsAny(err.Error(), "\x00\x1b\n\r") {
+			t.Fatalf("ParseFormat(%q) error contains raw control byte: %q", raw, err.Error())
+		}
+	}
+
+	badLevels := []string{
+		"", "   ", "\t\n",
+		"warning", "trace", "fatal",
+		"info+4", "INFO+4", "error+999", "0", "-4",
+		"info\x00", "info\u200b", "info\x1b[31m", "warn\nerror",
+	}
+	for _, raw := range badLevels {
+		got, err := ParseLevel(raw)
+		if !errors.Is(err, ErrInvalidLevel) {
+			t.Fatalf("ParseLevel(%q) = (%v, %v), want ErrInvalidLevel", raw, got, err)
+		}
+		if got != slog.LevelInfo {
+			t.Fatalf("ParseLevel(%q) returned %v on error, want slog.LevelInfo fallback", raw, got)
+		}
+		if strings.ContainsAny(err.Error(), "\x00\x1b\n\r") {
+			t.Fatalf("ParseLevel(%q) error contains raw control byte: %q", raw, err.Error())
+		}
+	}
+
+	secrets := []struct {
+		raw    string
+		leaked string
+	}{
+		{"ghp_1234567890abcdefghijklmnopqrstuvwxyz1234", "1234567890abcdef"},
+		{"sk-proj-1234567890abcdefghijklmnop", "1234567890abcdef"},
+		// >256B secrets whose trailing delimiters would be lost if truncated before ScrubString.
+		{"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ" + strings.Repeat("e", 217) + ".sig12345678", "eyJhbGci"},
+		{`api_key="` + strings.Repeat("A", 300) + `"`, "AAAAAAAAAAAAAAAA"},
+		{"postgres://admin:" + strings.Repeat("p", 260) + "@db.local:5432/app", "pppppppppppppppp"},
+	}
+	for _, tc := range secrets {
+		_, fmtErr := ParseFormat(tc.raw)
+		if !errors.Is(fmtErr, ErrInvalidFormat) || strings.Contains(fmtErr.Error(), tc.leaked) || !strings.Contains(fmtErr.Error(), "[REDACTED]") {
+			t.Fatalf("ParseFormat failed to redact secret: %v", fmtErr)
+		}
+		_, lvlErr := ParseLevel(tc.raw)
+		if !errors.Is(lvlErr, ErrInvalidLevel) || strings.Contains(lvlErr.Error(), tc.leaked) || !strings.Contains(lvlErr.Error(), "[REDACTED]") {
+			t.Fatalf("ParseLevel failed to redact secret: %v", lvlErr)
+		}
+	}
+
+	// >maxErrorScanBytes input with a secret prefix must never leak its prefix.
+	oversizedJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ" + strings.Repeat("e", 5000) + ".sig12345678"
+	_, ovErr := ParseFormat(oversizedJWT)
+	if !errors.Is(ovErr, ErrInvalidFormat) || strings.Contains(ovErr.Error(), "eyJhbGci") || !strings.Contains(ovErr.Error(), "[TRUNCATED:") {
+		t.Fatalf("ParseFormat oversized JWT leaked prefix or missed truncation marker: %v", ovErr)
+	}
+
+	huge := strings.Repeat("a", 1<<20)
+	_, fmtHugeErr := ParseFormat(huge)
+	if !errors.Is(fmtHugeErr, ErrInvalidFormat) || len(fmtHugeErr.Error()) >= 256 || !strings.Contains(fmtHugeErr.Error(), "[TRUNCATED:") {
+		t.Fatalf("ParseFormat oversized error not bounded properly (len=%d): %v", len(fmtHugeErr.Error()), fmtHugeErr)
+	}
+	_, lvlHugeErr := ParseLevel(huge)
+	if !errors.Is(lvlHugeErr, ErrInvalidLevel) || len(lvlHugeErr.Error()) >= 256 || !strings.Contains(lvlHugeErr.Error(), "[TRUNCATED:") {
+		t.Fatalf("ParseLevel oversized error not bounded properly (len=%d): %v", len(lvlHugeErr.Error()), lvlHugeErr)
+	}
+
+	// Ensure multi-byte UTF-8 boundary truncation produces valid UTF-8.
+	multi := strings.Repeat("é", 400)
+	_, utfErr := ParseFormat(multi)
+	if !errors.Is(utfErr, ErrInvalidFormat) || strings.Contains(utfErr.Error(), `\xff`) || !strings.Contains(utfErr.Error(), `..."`) {
+		t.Fatalf("ParseFormat UTF-8 truncation malformed: %v", utfErr)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				_, _ = ParseFormat("json")
+				_, _ = ParseFormat("sk-proj-1234567890abcdefghijklmnop")
+				_, _ = ParseLevel("warn")
+				_, _ = ParseLevel("info+4")
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 type testStringer string
 
 func (s testStringer) String() string { return string(s) }

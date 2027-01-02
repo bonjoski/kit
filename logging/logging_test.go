@@ -52,3 +52,53 @@ func TestContextHelpers(t *testing.T) {
 		t.Fatal("expected slog.Default on nil ctx")
 	}
 }
+
+func TestParseFormat(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"json", FormatJSON},
+		{"JSON", FormatJSON},
+		{"  Json\t", FormatJSON},
+		{"text", FormatText},
+		{"TEXT", FormatText},
+		{" text ", FormatText},
+	}
+	for _, tc := range cases {
+		got, err := ParseFormat(tc.in)
+		if err != nil {
+			t.Fatalf("ParseFormat(%q) unexpected error: %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Fatalf("ParseFormat(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestParseLevel(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want slog.Level
+	}{
+		{"debug", slog.LevelDebug},
+		{"DEBUG", slog.LevelDebug},
+		{"info", slog.LevelInfo},
+		{"INFO", slog.LevelInfo},
+		{" warn ", slog.LevelWarn},
+		{"WARN", slog.LevelWarn},
+		{"Error", slog.LevelError},
+		{"\terror\n", slog.LevelError},
+	}
+	for _, tc := range cases {
+		got, err := ParseLevel(tc.in)
+		if err != nil {
+			t.Fatalf("ParseLevel(%q) unexpected error: %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Fatalf("ParseLevel(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}

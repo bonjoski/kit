@@ -4,11 +4,13 @@ package logging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bonjoski/kit/redact"
 )
@@ -21,7 +23,81 @@ const (
 	loggerKey
 )
 
-const maxScrubDepth = 8
+const (
+	maxScrubDepth        = 8
+	maxErrorScanBytes    = 4096
+	maxErrorPreviewBytes = 64
+)
+
+// Supported structured log formats.
+const (
+	FormatJSON = "json"
+	FormatText = "text"
+)
+
+var (
+	// ErrInvalidFormat is returned when a log format is not "json" or "text".
+	ErrInvalidFormat = errors.New("logging: invalid log format")
+	// ErrInvalidLevel is returned when a log level is not "debug", "info", "warn", or "error".
+	ErrInvalidLevel = errors.New("logging: invalid log level")
+)
+
+func truncateUTF8(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end], true
+}
+
+func safeErrorValue(raw string) string {
+	if len(raw) > maxErrorScanBytes {
+		return fmt.Sprintf("[TRUNCATED:%dB]", len(raw))
+	}
+	scrubbed := redact.ScrubString(raw)
+	preview, prevTrunc := truncateUTF8(scrubbed, maxErrorPreviewBytes)
+	if prevTrunc {
+		return preview + "..."
+	}
+	return preview
+}
+
+// ParseFormat validates a structured log format string against the strict
+// allowlist ("json", "text"), matching case-insensitively after trimming space.
+// Empty strings, whitespace-only values, and any other value fail closed with
+// ErrInvalidFormat.
+func ParseFormat(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case FormatJSON:
+		return FormatJSON, nil
+	case FormatText:
+		return FormatText, nil
+	default:
+		return "", fmt.Errorf("%w: %q (allowed: json, text)", ErrInvalidFormat, safeErrorValue(raw))
+	}
+}
+
+// ParseLevel validates a structured log level string against the strict
+// allowlist ("debug", "info", "warn", "error"), matching case-insensitively
+// after trimming space. Empty strings, aliases such as "warning", and numeric
+// slog level offsets such as "info+4" fail closed with ErrInvalidLevel.
+func ParseLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("%w: %q (allowed: debug, info, warn, error)", ErrInvalidLevel, safeErrorValue(raw))
+	}
+}
 
 // Config configures a structured slog.Logger.
 // Secret redaction is enabled by default; set DisableRedaction only for trusted non-sensitive diagnostics.
@@ -50,7 +126,7 @@ func NewLogger(cfg Config) *slog.Logger {
 		AddSource: cfg.AddSource,
 	}
 	var handler slog.Handler
-	if strings.EqualFold(cfg.Format, "text") {
+	if strings.EqualFold(cfg.Format, FormatText) {
 		handler = slog.NewTextHandler(w, opts)
 	} else {
 		handler = slog.NewJSONHandler(w, opts)
@@ -65,7 +141,7 @@ func NewLogger(cfg Config) *slog.Logger {
 // redaction enabled so stdio MCP JSON-RPC traffic on os.Stdout is never corrupted.
 func NewStdioMCPLogger(level slog.Leveler) *slog.Logger {
 	return NewLogger(Config{
-		Format: "json",
+		Format: FormatJSON,
 		Level:  level,
 		Writer: os.Stderr,
 	})
